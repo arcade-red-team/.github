@@ -1,0 +1,253 @@
+name: GitHub Atlas Fork Observatory (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      source-path:
+        description: "Subdirectory to analyze (default: repository root '.')"
+        required: false
+        type: string
+        default: "."
+      language:
+        description: "Primary language hint for arcade-agent (e.g. python, java, c, cpp, rust, typescript, go)"
+        required: false
+        type: string
+        default: ""
+      rulite-lang:
+        description: "Language hint for rulite-codegraph WASM (auto, python, jvm, c, cpp, rust, ts, php)"
+        required: false
+        type: string
+        default: "auto"
+      language-label:
+        description: "Display language label (e.g. Python, C, Java, Rust, TypeScript)"
+        required: false
+        type: string
+        default: ""
+      exclude-dirs:
+        description: "Comma-separated directory names to exclude from analysis"
+        required: false
+        type: string
+        default: ""
+      upstream-repo:
+        description: "Canonical upstream owner/repo slug (auto-detected via GitHub API if empty)"
+        required: false
+        type: string
+        default: ""
+      publish-atlas:
+        description: "Publish verified RULATLS2 + calc_receipt_v2 to https://github-atlas.com via GitHub OIDC"
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  analyze-and-federate:
+    name: WASM CodeGraph + ARCADE + OIDC Federation
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      pull-requests: write
+    steps:
+      - name: Checkout target fork repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+
+      - name: Checkout canonical observatory tooling
+        uses: actions/checkout@v4
+        with:
+          repository: arcade-red-team/.github
+          ref: main
+          path: .atlas-tooling
+
+      - name: Set up Python 3.12 & Node.js 22
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install arcade-agent v0.7.0
+        run: |
+          python -m pip install --upgrade pip --quiet
+          python -m pip install "arcade-agent[languages]==0.7.0" --quiet
+
+      - name: Resolve Upstream Metadata & Tree-Equivalent Commit SHA
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_UPSTREAM: ${{ inputs.upstream-repo }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          FORK_REPO="${GITHUB_REPOSITORY}"
+          FORK_HEAD_SHA="$(git rev-parse HEAD)"
+
+          UPSTREAM_REPO="${INPUT_UPSTREAM}"
+          if [ -z "${UPSTREAM_REPO}" ]; then
+            UPSTREAM_REPO="$(gh api "repos/${FORK_REPO}" --jq '.parent.full_name // empty' 2>/dev/null || true)"
+          fi
+
+          COMMIT_COUNT="0"
+          TARGET_FOR_COUNT="${UPSTREAM_REPO:-$FORK_REPO}"
+          LINK_HDR="$(curl -fsSI -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${TARGET_FOR_COUNT}/commits?per_page=1" 2>/dev/null | tr -d '\r' | grep -i '^link:' || true)"
+          if [ -n "${LINK_HDR}" ]; then
+            LAST_PAGE="$(printf '%s' "${LINK_HDR}" | sed -n 's/.*[?&]page=\([0-9][0-9]*\)>; rel="last".*/\1/p')"
+            if [ -n "${LAST_PAGE}" ]; then
+              COMMIT_COUNT="${LAST_PAGE}"
+            fi
+          fi
+
+          ANALYZE_SHA="${FORK_HEAD_SHA}"
+          BASE_SHA=""
+
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_NUMBER}" ]; then
+            ANALYZE_SHA="${PR_HEAD_SHA:-$FORK_HEAD_SHA}"
+            BASE_SHA="${PR_BASE_SHA:-}"
+          elif [ -n "${UPSTREAM_REPO}" ]; then
+            # 1) Fetch upstream HEAD tip shallowly and check if non-workflow source tree is 100% identical
+            if git fetch --depth=1 "https://github.com/${UPSTREAM_REPO}.git" HEAD:refs/remotes/upstream/HEAD 2>/dev/null; then
+              U_TIP="$(git rev-parse refs/remotes/upstream/HEAD)"
+              DIFF_TIP="$(git diff --name-only "${U_TIP}" HEAD -- . ':!.github/workflows' | head -n 3 || true)"
+              if [ -z "${DIFF_TIP}" ]; then
+                ANALYZE_SHA="${U_TIP}"
+              fi
+            fi
+            # 2) If upstream moved ahead of our last sync, check parent commits (HEAD~1, HEAD^2) for workflow-only delta
+            if [ "${ANALYZE_SHA}" = "${FORK_HEAD_SHA}" ]; then
+              for CAND_REF in "HEAD~1" "HEAD^2" "HEAD~2"; do
+                if CAND_SHA="$(git rev-parse --verify "${CAND_REF}" 2>/dev/null)"; then
+                  DIFF_CAND="$(git diff --name-only "${CAND_SHA}" HEAD -- . ':!.github/workflows' | head -n 3 || true)"
+                  if [ -z "${DIFF_CAND}" ]; then
+                    if gh api "repos/${UPSTREAM_REPO}/commits/${CAND_SHA}" --jq '.sha' >/dev/null 2>&1; then
+                      ANALYZE_SHA="${CAND_SHA}"
+                      break
+                    fi
+                  fi
+                fi
+              done
+            fi
+          fi
+
+          {
+            echo "fork_repo=${FORK_REPO}"
+            echo "upstream_repo=${UPSTREAM_REPO}"
+            echo "fork_head_sha=${FORK_HEAD_SHA}"
+            echo "analyze_sha=${ANALYZE_SHA}"
+            echo "base_sha=${BASE_SHA}"
+            echo "pr_number=${PR_NUMBER}"
+            echo "commit_count=${COMMIT_COUNT}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Resolved target: fork=${FORK_REPO} upstream=${UPSTREAM_REPO:-none} analyze_sha=${ANALYZE_SHA} fork_head=${FORK_HEAD_SHA} commits=${COMMIT_COUNT}"
+
+      - name: Run arcade-agent v0.7.0 ECSA 2017 Smells & Metrics
+        run: |
+          mkdir -p .atlas-out
+          python .atlas-tooling/atlas-observatory/run_arcade_metrics.py \
+            --repo-root "." \
+            --source-path "${{ inputs.source-path }}" \
+            --language "${{ inputs.language }}" \
+            --exclude-dirs "${{ inputs.exclude-dirs }}" \
+            --out ".atlas-out/arcade.json"
+
+      - name: Build WASM RULATLS2 Pages, Longitudinal Ledger & Receipt v2
+        run: |
+          node .atlas-tooling/atlas-observatory/build_fork_atlas_pages.mjs \
+            --repo-root "." \
+            --source-path "${{ inputs.source-path }}" \
+            --exclude-dirs "${{ inputs.exclude-dirs }}" \
+            --rulite-lang "${{ inputs.rulite-lang }}" \
+            --language-label "${{ inputs.language-label }}" \
+            --fork-repo "${{ steps.meta.outputs.fork_repo }}" \
+            --upstream-repo "${{ steps.meta.outputs.upstream_repo }}" \
+            --commit-sha "${{ steps.meta.outputs.analyze_sha }}" \
+            --fork-head-sha "${{ steps.meta.outputs.fork_head_sha }}" \
+            --base-sha "${{ steps.meta.outputs.base_sha }}" \
+            --pr-number "${{ steps.meta.outputs.pr_number }}" \
+            --commit-count "${{ steps.meta.outputs.commit_count }}" \
+            --arcade-json ".atlas-out/arcade.json" \
+            --site-dir "_site" \
+            --payload-out ".atlas-out/federate_payload.json" \
+            --summary-out ".atlas-out/pr_comment.md" \
+            --cache-dir ".atlas-wasm-cache"
+          cat .atlas-out/pr_comment.md >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Remove temporary tooling directories before Pages upload
+        run: |
+          rm -rf .atlas-tooling .atlas-wasm-cache
+
+      - name: Publish Verified RULATLS2 Snapshot to github-atlas.com via OIDC
+        if: ${{ inputs.publish-atlas }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::warning::GitHub OIDC id-token permission not granted; skipping federated publish."
+            exit 0
+          fi
+          OIDC_JWT="$(curl -fsSL \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https://github-atlas.com" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')"
+
+          HTTP_CODE="$(curl -sS -o .atlas-out/publish_response.json -w "%{http_code}" \
+            -X POST "https://github-atlas.com/_federate/publish" \
+            -H "Authorization: Bearer ${OIDC_JWT}" \
+            -H "Content-Type: application/json" \
+            --data-binary @.atlas-out/federate_payload.json)"
+
+          echo "github-atlas.com /_federate/publish HTTP ${HTTP_CODE}:"
+          cat .atlas-out/publish_response.json
+          echo ""
+          if [ "${HTTP_CODE}" -lt 200 ] || [ "${HTTP_CODE}" -ge 300 ]; then
+            echo "::error::Federated publish failed with HTTP ${HTTP_CODE}"
+            exit 1
+          fi
+
+      - name: Post or Update Sticky PR Architecture Delta Comment
+        if: ${{ github.event_name == 'pull_request' && steps.meta.outputs.pr_number != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUM: ${{ steps.meta.outputs.pr_number }}
+        run: |
+          MARKER="<!-- atlas-observatory-pr-report -->"
+          BODY_FILE=".atlas-out/sticky_body.md"
+          printf "%s\n" "${MARKER}" > "${BODY_FILE}"
+          cat .atlas-out/pr_comment.md >> "${BODY_FILE}"
+
+          EXISTING_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUM}/comments" \
+            --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" 2>/dev/null | head -n 1 || true)"
+
+          if [ -n "${EXISTING_ID}" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -F body=@"${BODY_FILE}" >/dev/null 2>&1 || true
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUM}/comments" -F body=@"${BODY_FILE}" >/dev/null 2>&1 || true
+          fi
+
+      - name: Upload GitHub Pages Observatory Artifact
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy-pages:
+    name: Deploy Fork Observatory to GitHub Pages
+    if: ${{ github.event_name != 'pull_request' }}
+    needs: analyze-and-federate
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
