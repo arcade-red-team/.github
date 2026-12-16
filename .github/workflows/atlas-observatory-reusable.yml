@@ -126,7 +126,8 @@ jobs:
                 if CAND_SHA="$(git rev-parse --verify "${CAND_REF}" 2>/dev/null)"; then
                   DIFF_CAND="$(git diff --name-only "${CAND_SHA}" HEAD -- . ':!.github/workflows' | head -n 3 || true)"
                   if [ -z "${DIFF_CAND}" ]; then
-                    if gh api "repos/${UPSTREAM_REPO}/commits/${CAND_SHA}" --jq '.sha' >/dev/null 2>&1; then
+                    BC_HTML="$(curl -fsSL -H "X-Requested-With: XMLHttpRequest" "https://github.com/${UPSTREAM_REPO}/branch_commits/${CAND_SHA}" 2>/dev/null || true)"
+                    if printf '%s' "${BC_HTML}" | grep -q 'branches-list' && ! printf '%s' "${BC_HTML}" | grep -q 'js-spoofed-commit-warning-trigger'; then
                       ANALYZE_SHA="${CAND_SHA}"
                       break
                     fi
