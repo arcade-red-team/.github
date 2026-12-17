@@ -52,7 +52,7 @@ jobs:
       - name: Checkout target fork repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 10
+          fetch-depth: 80
 
       - name: Checkout canonical observatory tooling
         uses: actions/checkout@v4
@@ -158,6 +158,25 @@ jobs:
             --exclude-dirs "${{ inputs.exclude-dirs }}" \
             --out ".atlas-out/arcade.json"
 
+      - name: Run Barrel-Aware Upstream PR Attribution (Regressions & Optimizers)
+        run: |
+          mkdir -p .atlas-out
+          ATTR_HEAD="${{ steps.meta.outputs.fork_head_sha }}"
+          if [ -n "${{ steps.meta.outputs.base_sha }}" ]; then
+            ATTR_HEAD="${{ steps.meta.outputs.analyze_sha }}"
+            git fetch --depth=100 origin "${{ steps.meta.outputs.base_sha }}" "${ATTR_HEAD}" 2>/dev/null || true
+          fi
+          node .atlas-tooling/atlas-observatory/analyze_pr_attribution.mjs \
+            --repo-root "." \
+            --source-path "${{ inputs.source-path }}" \
+            --exclude-dirs "${{ inputs.exclude-dirs }}" \
+            --rulite-lang "${{ inputs.rulite-lang }}" \
+            --upstream-repo "${{ steps.meta.outputs.upstream_repo }}" \
+            --base-sha "${{ steps.meta.outputs.base_sha }}" \
+            --head-sha "${ATTR_HEAD}" \
+            --max-prs "40" \
+            --out ".atlas-out/pr_attribution.json" || true
+
       - name: Build WASM RULATLS2 Pages, Longitudinal Ledger & Receipt v2
         run: |
           node .atlas-tooling/atlas-observatory/build_fork_atlas_pages.mjs \
@@ -174,6 +193,7 @@ jobs:
             --pr-number "${{ steps.meta.outputs.pr_number }}" \
             --commit-count "${{ steps.meta.outputs.commit_count }}" \
             --arcade-json ".atlas-out/arcade.json" \
+            --pr-attribution ".atlas-out/pr_attribution.json" \
             --site-dir "_site" \
             --payload-out ".atlas-out/federate_payload.json" \
             --summary-out ".atlas-out/pr_comment.md" \

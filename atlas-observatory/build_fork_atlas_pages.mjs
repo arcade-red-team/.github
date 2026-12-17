@@ -109,6 +109,7 @@ function parseArgs(argv) {
     prNumber: '',
     commitCount: '0',
     arcadeJson: '',
+    prAttribution: '',
     siteDir: '_site',
     payloadOut: 'federate_payload.json',
     summaryOut: 'pr_comment.md',
@@ -326,7 +327,7 @@ function escapeHtml(s) {
     .replace(/'/g, '&#39;');
 }
 
-function buildStaticSiteFiles({ siteDir, cacheDir, manifest, ledgerEntries, receiptV2, filesBytes, symbolsBytes, symbolEdgesBytes, prRecord }) {
+function buildStaticSiteFiles({ siteDir, cacheDir, manifest, ledgerEntries, receiptV2, filesBytes, symbolsBytes, symbolEdgesBytes, prRecord, prAttribution }) {
   const assetsDir = path.join(siteDir, 'assets');
   const v1Dir = path.join(siteDir, 'atlas', 'v1');
   const tilesDir = path.join(v1Dir, 'tiles');
@@ -371,6 +372,9 @@ function buildStaticSiteFiles({ siteDir, cacheDir, manifest, ledgerEntries, rece
     'utf8'
   );
   fs.writeFileSync(path.join(v1Dir, 'ledger.json'), JSON.stringify(ledgerEntries, null, 2) + '\n', 'utf8');
+  if (prAttribution) {
+    fs.writeFileSync(path.join(v1Dir, 'pr_attribution.json'), JSON.stringify(prAttribution, null, 2) + '\n', 'utf8');
+  }
 
   const titleSlug = manifest.upstream_repo || manifest.fork_repo;
   const atlasUrl = `https://github-atlas.com/${encodeURIComponent(titleSlug).replace(/%2F/g, '/')}?view=xray`;
@@ -549,6 +553,23 @@ footer { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border
       </div>
     </section>
 
+    <section class="card" id="pr-attr-section" style="margin-top:20px;" hidden>
+      <h2>
+        <span>Upstream PR Attribution (Barrel-Filtered) &mdash; &#x1F534; Smell Regressions &amp; &#x1F7E2; Architecture Optimizers</span>
+        <a href="./atlas/v1/pr_attribution.json" target="_blank" rel="noopener" style="font-size:12px;font-weight:500;">Download pr_attribution.json</a>
+      </h2>
+      <div class="two-col" style="margin-top:8px;">
+        <div>
+          <h3 style="margin:0 0 8px;font-size:13px;color:var(--bad);">&#x1F534; Top Smell / Cycle-Introducing PRs</h3>
+          <div id="pr-regressions-box"></div>
+        </div>
+        <div>
+          <h3 style="margin:0 0 8px;font-size:13px;color:var(--ok);">&#x1F7E2; Top Architecture-Optimizing PRs</h3>
+          <div id="pr-wins-box"></div>
+        </div>
+      </div>
+    </section>
+
     <div class="two-col">
       <section class="card">
         <h2>
@@ -623,9 +644,10 @@ function fmtDelta(v, invert = false) {
 }
 
 async function boot() {
-  const [manifest, ledger] = await Promise.all([
+  const [manifest, ledger, prAttr] = await Promise.all([
     fetch('./atlas/v1/manifest.json').then((r) => r.json()),
     fetch('./atlas/v1/ledger.json').then((r) => r.json()).catch(() => []),
+    fetch('./atlas/v1/pr_attribution.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
 
   const m = manifest.metrics || {};
@@ -686,9 +708,17 @@ async function boot() {
     </tr>\`;
   }).join('');
 
-  if (ledger.length >= 2) {
-    const pts = ledger.slice(0, 30).reverse();
-    const vals = pts.map((p) => Number(p.metrics?.balanced ?? 0));
+  const sparkPts = ledger.length >= 2
+    ? ledger.slice(0, 30).reverse().map((p) => Number(p.metrics?.balanced ?? 0))
+    : Array.isArray(prAttr?.timeline) && prAttr.timeline.length >= 2
+      ? prAttr.timeline.slice(-30).map((p) => Number(p.balanced ?? 0))
+      : [];
+  const sparkLabel = ledger.length >= 2
+    ? \`BalancedArchitectureScore trend (\${sparkPts.length} snapshots)\`
+    : \`BalancedArchitectureScore across recent \${sparkPts.length} upstream PRs (barrel-filtered)\`;
+
+  if (sparkPts.length >= 2) {
+    const vals = sparkPts;
     const minV = Math.max(0, Math.min(...vals) - 0.05);
     const maxV = Math.min(1, Math.max(...vals) + 0.05);
     const span = Math.max(0.01, maxV - minV);
@@ -700,10 +730,52 @@ async function boot() {
     }).join(' ');
     const box = document.getElementById('sparkline-box');
     box.hidden = false;
-    box.innerHTML = \`<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">BalancedArchitectureScore trend (\${pts.length} snapshots)</div>
+    box.innerHTML = \`<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">\${esc(sparkLabel)}</div>
       <svg viewBox="0 0 \${w} \${h}" width="100%" height="\${h}" role="img" aria-label="Balanced score sparkline">
         <polyline fill="none" stroke="var(--accent)" stroke-width="2.2" points="\${coords}"/>
       </svg>\`;
+  }
+
+  // Render Barrel-Filtered Upstream PR Attribution (Smell Regressions & Architecture Optimizers)
+  if (prAttr && (prAttr.inspected_pr_count || 0) > 0) {
+    const sec = document.getElementById('pr-attr-section');
+    if (sec) sec.hidden = false;
+    const h2 = sec?.querySelector('h2');
+    if (h2) {
+      const barrelNote = prAttr.barrel_noise_suppressed > 0
+        ? \` &middot; \${prAttr.barrel_noise_suppressed} barrel cycles filtered\`
+        : '';
+      h2.innerHTML = \`<span>Upstream PR Architecture Attribution <span style="font-size:12px;font-weight:500;color:var(--muted);">(\${prAttr.inspected_pr_count} PRs inspected\${barrelNote})</span></span><a href="./atlas/v1/pr_attribution.json" target="_blank" rel="noopener" style="font-size:12px;font-weight:500;">Download pr_attribution.json</a>\`;
+    }
+    const upSlug = prAttr.upstream_repo || repoForCommit;
+    const renderPrList = (items, kind) => {
+      if (!items || items.length === 0) {
+        return '<div style="color:var(--muted);font-size:12px;">No high-signal PRs detected in inspected window.</div>';
+      }
+      return items.slice(0, 6).map((item) => {
+        const d = item.delta || {};
+        const edges = kind === 'regression' ? (item.added_cycle_edges || []) : (item.broken_cycle_edges || []);
+        const edgeHint = edges.length
+          ? \`<div style="font-size:11px;color:var(--muted);margin-top:3px;">\${kind === 'regression' ? 'New cycle edge' : 'Broken cycle edge'}: <code>\${esc(edges[0][0])} &rarr; \${esc(edges[0][1])}</code></div>\`
+          : '';
+        const xpkgNote = d.cross_pkg_edges ? \` &middot; &Delta;CrossPkg \${fmtDelta(d.cross_pkg_edges, true)}\` : '';
+        return \`<div style="padding:9px 0;border-bottom:1px solid var(--border);font-size:12px;">
+          <div>
+            <a href="https://github.com/\${esc(upSlug)}/pull/\${esc(item.pr_number)}" target="_blank" rel="noopener"><strong>#\${esc(item.pr_number)}</strong></a>
+            &nbsp;\${esc(item.title)}
+          </div>
+          <div style="margin-top:4px;color:var(--muted);">
+            &Delta;Bal \${fmtDelta(d.balanced, false)} &middot;
+            &Delta;TrueCyclic \${fmtDelta(d.true_cyclic, true)} &middot;
+            &Delta;Smells \${fmtDelta(d.smells, true)}\${xpkgNote} &middot;
+            <a href="https://github-atlas.com/\${esc(upSlug)}?view=xray" target="_blank" rel="noopener">X-Ray &rarr;</a>
+          </div>
+          \${edgeHint}
+        </div>\`;
+      }).join('');
+    };
+    document.getElementById('pr-regressions-box').innerHTML = renderPrList(prAttr.regressions, 'regression');
+    document.getElementById('pr-wins-box').innerHTML = renderPrList(prAttr.wins, 'win');
   }
 
   // Live In-Browser store.wasm + WebCrypto SHA-256 Verification of RULATLS2 tile!
@@ -867,6 +939,15 @@ async function main() {
     }
   }
 
+  let prAttribution = null;
+  if (args.prAttribution && fs.existsSync(args.prAttribution)) {
+    try {
+      prAttribution = JSON.parse(fs.readFileSync(args.prAttribution, 'utf8'));
+    } catch {
+      prAttribution = null;
+    }
+  }
+
   const pkgArcade = cgRes?.arcade?.pkg || cgRes?.arcade?.acdc || null;
   const ruliteBal = pkgArcade?.metrics?.BalancedArchitectureScore;
   const ruliteRci = pkgArcade?.metrics?.RCI;
@@ -968,6 +1049,16 @@ async function main() {
     top_smells: arcadePy?.top_smells || [],
     hubs: frame.hubs || [],
     ledger_total: dedupedLedger.length,
+    ...(prAttribution
+      ? {
+          pr_attribution_summary: {
+            mode: prAttribution.mode,
+            inspected_pr_count: prAttribution.inspected_pr_count || 0,
+            regressions_count: prAttribution.regressions?.length || 0,
+            wins_count: prAttribution.wins?.length || 0,
+          },
+        }
+      : {}),
   };
 
   const prRecord = prNumber !== null
@@ -997,6 +1088,7 @@ async function main() {
     symbolsBytes: encodedSymbols ? Buffer.from(encodedSymbols) : null,
     symbolEdgesBytes: encodedSymbolEdges ? Buffer.from(encodedSymbolEdges) : null,
     prRecord,
+    prAttribution,
   });
 
   // 6. Emit OIDC Federation Payload (`federate_payload.json`) respecting 4 MiB ceiling
@@ -1043,6 +1135,49 @@ async function main() {
     ? `https://github-atlas.com/${forkRepo}?pr=${prNumber}`
     : `https://github-atlas.com/${targetRepo}?view=xray`;
 
+  const fmtSigned = (n) => (typeof n === 'number' && Number.isFinite(n) ? `${n > 0 ? '+' : ''}${n}` : '0');
+  const upRefSlug = upstreamRepo || targetRepo;
+  const attrLines = [];
+  if (prAttribution && (prAttribution.inspected_pr_count || 0) > 0) {
+    const barrelTxt = prAttribution.barrel_noise_suppressed > 0
+      ? `, ${prAttribution.barrel_noise_suppressed} barrel-induced cyclic files filtered`
+      : ', barrel `__init__.py`/`index.ts`/`mod.rs` filtered';
+    attrLines.push('');
+    attrLines.push(`#### 🔍 Upstream PR Attribution (${prAttribution.inspected_pr_count} PRs inspected${barrelTxt})`);
+    if (prAttribution.regressions?.length > 0) {
+      attrLines.push('');
+      attrLines.push('**🔴 High-Signal Smell / Cycle Regressions (max 2 tagged):**');
+      for (const item of prAttribution.regressions.slice(0, 2)) {
+        const d = item.delta || {};
+        const edgeNote = item.added_cycle_edges?.length
+          ? ` — new cycle edge \`${item.added_cycle_edges[0][0]} -> ${item.added_cycle_edges[0][1]}\``
+          : '';
+        const xpkg = d.cross_pkg_edges ? `, ΔCrossPkg \`${fmtSigned(d.cross_pkg_edges)}\`` : '';
+        attrLines.push(
+          `- ${upRefSlug}#${item.pr_number} (\`${item.sha.slice(0, 8)}\`) — **${item.title}** | ΔBal \`${fmtSigned(d.balanced)}\`, ΔTrueCyclic \`${fmtSigned(d.true_cyclic)}\`, ΔSmells \`${fmtSigned(d.smells)}\`${xpkg}${edgeNote}`
+        );
+      }
+    }
+    if (prAttribution.wins?.length > 0) {
+      attrLines.push('');
+      attrLines.push('**🟢 High-Signal Architecture Optimizers (max 2 tagged):**');
+      for (const item of prAttribution.wins.slice(0, 2)) {
+        const d = item.delta || {};
+        const edgeNote = item.broken_cycle_edges?.length
+          ? ` — broke cycle edge \`${item.broken_cycle_edges[0][0]} -> ${item.broken_cycle_edges[0][1]}\``
+          : '';
+        const xpkg = d.cross_pkg_edges ? `, ΔCrossPkg \`${fmtSigned(d.cross_pkg_edges)}\`` : '';
+        attrLines.push(
+          `- ${upRefSlug}#${item.pr_number} (\`${item.sha.slice(0, 8)}\`) — **${item.title}** | ΔBal \`${fmtSigned(d.balanced)}\`, ΔTrueCyclic \`${fmtSigned(d.true_cyclic)}\`, ΔSmells \`${fmtSigned(d.smells)}\`${xpkg}${edgeNote}`
+        );
+      }
+    }
+    if ((prAttribution.regressions?.length || 0) === 0 && (prAttribution.wins?.length || 0) === 0) {
+      attrLines.push('');
+      attrLines.push('✅ No new non-barrel logic cycles or ECSA package smell regressions detected across the inspected upstream PRs.');
+    }
+  }
+
   const mdLines = [
     `### 🏛️ GitHub Atlas Architecture Observatory — \`${targetRepo}\``,
     '',
@@ -1054,6 +1189,7 @@ async function main() {
     `| **SCC File Cycles** | \`${metrics.scc_count}\` (\`${metrics.cyclic_files}\` cyclic files) | \`${arcadeDelta ? (arcadeDelta.delta_scc >= 0 ? '+' : '') + arcadeDelta.delta_scc : 'baseline'}\` |`,
     `| **ECSA 2017 Smells** | \`${metrics.smells}\` | \`${arcadeDelta ? (arcadeDelta.delta_smells >= 0 ? '+' : '') + arcadeDelta.delta_smells : 'baseline'}\` |`,
     `| **Cryptographic Receipt v2** | \`${receiptSha256.slice(0, 16)}…\` (\`MODEL_SHA=${MODEL_SHA.slice(0, 12)}\`) | Verified \`RULATLS2\` |`,
+    ...attrLines,
     '',
     `- **Live X-Ray on GitHub Atlas:** [${atlasLiveUrl}](${atlasLiveUrl})`,
     ...(pagesRootUrl ? [`- **Fork Observatory & Longitudinal Ledger:** [${pagesRootUrl}](${pagesRootUrl})`] : []),
