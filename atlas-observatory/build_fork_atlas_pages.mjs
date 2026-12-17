@@ -1097,6 +1097,30 @@ async function main() {
     ? Number(args.commitCount)
     : 0;
 
+  const compactPrAttr = prAttribution
+    ? {
+        mode: prAttribution.mode,
+        upstream_repo: prAttribution.upstream_repo || upstreamRepo || null,
+        barrel_filtered: Boolean(prAttribution.barrel_filtered !== false),
+        barrel_noise_suppressed: prAttribution.barrel_noise_suppressed || 0,
+        inspected_pr_count: prAttribution.inspected_pr_count || 0,
+        regressions: (prAttribution.regressions || []).slice(0, 6).map((x) => ({
+          pr_number: x.pr_number,
+          sha: x.sha,
+          title: x.title,
+          delta: x.delta,
+          added_cycle_edges: (x.added_cycle_edges || []).slice(0, 3),
+        })),
+        wins: (prAttribution.wins || []).slice(0, 6).map((x) => ({
+          pr_number: x.pr_number,
+          sha: x.sha,
+          title: x.title,
+          delta: x.delta,
+          broken_cycle_edges: (x.broken_cycle_edges || []).slice(0, 3),
+        })),
+      }
+    : undefined;
+
   const federatePayload = {
     upstream_repo: upstreamRepo || undefined,
     commit_sha: commitSha,
@@ -1113,6 +1137,7 @@ async function main() {
     calc_receipt_v2: receiptV2,
     metrics,
     arcade_delta: arcadeDelta || undefined,
+    pr_attribution: compactPrAttr,
   };
 
   if (encodedSymbols) {
