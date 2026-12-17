@@ -236,28 +236,35 @@ function extractRawImports(relPath, text) {
 /**
  * Build lookup indices over active repo paths for fast O(1) import resolution.
  */
-function buildPathResolver(pathSet) {
+function buildPathResolver(pathSet, sourcePrefix = '') {
   const pyModMap = new Map();       // "dspy.predict.react" -> "dspy/predict/react.py"
   const cSuffixMap = new Map();     // "foo/bar.h" -> "include/foo/bar.h"
   const jvmMap = new Map();         // "com.foo.Bar" -> "src/main/java/com/foo/Bar.java"
   const goDirMap = new Map();       // "pkg/foo" -> ["pkg/foo/a.go", ...]
   const rsCrateRoots = [];
 
+  // Derive Python import root prefix (e.g. sourcePrefix="python/sglang" -> strip "python/")
+  const pyRootPrefixes = new Set(['src/', 'python/', 'py/', 'lib/']);
+  if (sourcePrefix && sourcePrefix.includes('/')) {
+    const parent = path.posix.dirname(sourcePrefix);
+    if (parent && parent !== '.') pyRootPrefixes.add(parent + '/');
+  }
+
+  const registerPyPath = (modRel, fullPath) => {
+    const dotted = modRel.slice(0, -3).replace(/\//g, '.');
+    pyModMap.set(dotted, fullPath);
+    if (modRel.endsWith('/__init__.py')) {
+      pyModMap.set(modRel.slice(0, -'/__init__.py'.length).replace(/\//g, '.'), fullPath);
+    }
+  };
+
   for (const p of pathSet) {
     const ext = path.extname(p).toLowerCase();
     if (ext === '.py') {
-      const noExt = p.slice(0, -3);
-      const dotted = noExt.replace(/\//g, '.');
-      pyModMap.set(dotted, p);
-      if (p.endsWith('/__init__.py')) {
-        pyModMap.set(p.slice(0, -'/__init__.py'.length).replace(/\//g, '.'), p);
-      }
-      // Also support `src/<pkg>/...` layouts
-      if (p.startsWith('src/')) {
-        const sub = p.slice(4);
-        pyModMap.set(sub.slice(0, -3).replace(/\//g, '.'), p);
-        if (sub.endsWith('/__init__.py')) {
-          pyModMap.set(sub.slice(0, -'/__init__.py'.length).replace(/\//g, '.'), p);
+      registerPyPath(p, p);
+      for (const pref of pyRootPrefixes) {
+        if (p.startsWith(pref)) {
+          registerPyPath(p.slice(pref.length), p);
         }
       }
     } else if (['.h', '.hpp', '.hh', '.hxx', '.c', '.cc', '.cpp'].includes(ext)) {
@@ -435,9 +442,9 @@ function tarjanSccs(n, adj) {
  * Evaluate full Barrel-Aware Logic SCC + Package-Level ECSA 2017 Architecture Metrics
  * from the active file -> rawImports map in <3ms.
  */
-function evaluateGraphState(pathSet, rawImportsMap) {
+function evaluateGraphState(pathSet, rawImportsMap, sourcePrefix = '') {
   const paths = [...pathSet].sort((a, b) => a.localeCompare(b, 'en'));
-  const { resolveOneFile } = buildPathResolver(pathSet);
+  const { resolveOneFile } = buildPathResolver(pathSet, sourcePrefix);
 
   const allIdx = new Map(paths.map((p, i) => [p, i]));
   const rawAdj = Array.from({ length: paths.length }, () => []);
@@ -777,19 +784,19 @@ async function main() {
       rawImportsMap.set(p, text !== undefined ? extractRawImports(p, text) : []);
     }
 
-    let curState = evaluateGraphState(pathSet, rawImportsMap);
+    let curState = evaluateGraphState(pathSet, rawImportsMap, normPrefix);
 
     for (const c of candidates) {
       if (curSha !== c.parent_sha) {
         applyIncrementalDiff(repoRoot, curSha, c.parent_sha, pathSet, rawImportsMap, normPrefix, extraIgnored, allowedExts, useFallbackExts);
         curSha = c.parent_sha;
-        curState = evaluateGraphState(pathSet, rawImportsMap);
+        curState = evaluateGraphState(pathSet, rawImportsMap, normPrefix);
       }
       const before = curState;
 
       applyIncrementalDiff(repoRoot, c.parent_sha, c.sha, pathSet, rawImportsMap, normPrefix, extraIgnored, allowedExts, useFallbackExts);
       curSha = c.sha;
-      const after = evaluateGraphState(pathSet, rawImportsMap);
+      const after = evaluateGraphState(pathSet, rawImportsMap, normPrefix);
       curState = after;
       headBarrelSuppressed = after.barrelNoiseSuppressed;
 
