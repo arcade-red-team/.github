@@ -202,6 +202,7 @@ jobs:
             --site-dir "_site" \
             --payload-out ".atlas-out/federate_payload.json" \
             --summary-out ".atlas-out/pr_comment.md" \
+            --title-out ".atlas-out/pr_title.txt" \
             --cache-dir ".atlas-wasm-cache"
           cat .atlas-out/pr_comment.md >> "${GITHUB_STEP_SUMMARY}"
 
@@ -254,6 +255,13 @@ jobs:
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -F body=@"${BODY_FILE}" >/dev/null 2>&1 || true
           else
             gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUM}/comments" -F body=@"${BODY_FILE}" >/dev/null 2>&1 || true
+          fi
+
+          if [ -s ".atlas-out/pr_title.txt" ]; then
+            SMART_TITLE="$(head -n 1 .atlas-out/pr_title.txt | tr -d '\r')"
+            if [ -n "${SMART_TITLE}" ]; then
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUM}" -f title="${SMART_TITLE}" >/dev/null 2>&1 || true
+            fi
           fi
 
       - name: Upload GitHub Pages Observatory Artifact

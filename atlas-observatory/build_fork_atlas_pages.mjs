@@ -113,6 +113,7 @@ function parseArgs(argv) {
     siteDir: '_site',
     payloadOut: 'federate_payload.json',
     summaryOut: 'pr_comment.md',
+    titleOut: '',
     atlasOrigin: 'https://github-atlas.com',
     cacheDir: '.atlas-wasm-cache',
   };
@@ -1181,6 +1182,10 @@ async function main() {
   const mdLines = [
     `### 🏛️ GitHub Atlas Architecture Observatory — \`${targetRepo}\``,
     '',
+    `> 🔎 **[Open Interactive Architecture X-Ray on github-atlas.com →](${atlasLiveUrl})**` +
+      (pagesRootUrl ? ` · 📊 **[Longitudinal Observatory & Ledger →](${pagesRootUrl})**` : '') +
+      ` · 🔐 \`calc_receipt_v2\` Verified`,
+    '',
     `| Metric | Value | Delta vs Baseline |`,
     `| :--- | :--- | :--- |`,
     `| **Balanced Architecture Score** | \`${metrics.balanced}\` (\`arcade-agent\`: \`${metrics.balanced_arcade ?? 'n/a'}\`) | \`${arcadeDelta ? (arcadeDelta.delta_balanced >= 0 ? '+' : '') + arcadeDelta.delta_balanced : 'baseline'}\` |`,
@@ -1196,6 +1201,56 @@ async function main() {
     '',
   ];
   fs.writeFileSync(path.resolve(args.summaryOut), mdLines.join('\n'), 'utf8');
+
+  if (args.titleOut) {
+    const shortBase = (p) => String(p || '').split('/').pop() || '';
+    const regs = prAttribution?.regressions || [];
+    const wins = prAttribution?.wins || [];
+    const inspected = prAttribution?.inspected_pr_count || 0;
+    let regPart = '';
+    let winPart = '';
+
+    if (regs.length > 0) {
+      const top = regs[0];
+      const d = top.delta || {};
+      if ((d.true_cyclic || 0) > 0) {
+        const fh = shortBase(top.added_cycle_edges?.[0]?.[0] || top.changed_source_files?.[0]);
+        regPart = `🔴 +${d.true_cyclic} Logic Cycle${d.true_cyclic > 1 ? 's' : ''}${fh ? ` (${fh})` : ''}`;
+      } else if ((d.smells || 0) > 0) {
+        const fh = shortBase(top.changed_source_files?.[0]);
+        regPart = `🔴 +${d.smells} ECSA Smell${d.smells > 1 ? 's' : ''}${fh ? ` (${fh})` : ''}`;
+      } else {
+        const fh = shortBase(top.changed_source_files?.[0]);
+        regPart = `🔴 +${d.cross_pkg_edges || 0} Cross-Pkg Coupling${fh ? ` (${fh})` : ''}`;
+      }
+    }
+
+    if (wins.length > 0) {
+      const top = wins[0];
+      const d = top.delta || {};
+      if ((d.true_cyclic || 0) < 0) {
+        const n = Math.abs(d.true_cyclic);
+        winPart = `🟢 ${n} Cycle${n > 1 ? 's' : ''} Broken`;
+      } else if ((d.smells || 0) < 0) {
+        const n = Math.abs(d.smells);
+        winPart = `🟢 -${n} ECSA Smell${n > 1 ? 's' : ''}`;
+      } else {
+        winPart = '🟢 Architecture Optimization';
+      }
+    }
+
+    let smartTitle = '';
+    if (regPart && winPart) {
+      smartTitle = `🏛️ Architecture X-Ray: ${regPart} · ${winPart} [github-atlas.com]`;
+    } else if (regPart) {
+      smartTitle = `🏛️ Architecture X-Ray: ${regPart} · Barrel-Filtered [github-atlas.com]`;
+    } else if (winPart) {
+      smartTitle = `🏛️ Architecture X-Ray: ${winPart} · Barrel-Filtered [github-atlas.com]`;
+    } else {
+      smartTitle = `🏛️ Architecture X-Ray: ✅ Clean Sync (${inspected} PRs · 0 New Cycles) [github-atlas.com]`;
+    }
+    fs.writeFileSync(path.resolve(args.titleOut), smartTitle.slice(0, 140) + '\n', 'utf8');
+  }
 
   console.log(
     `Built Fork Observatory for ${targetRepo}@${commitSha.slice(0, 10)}: ` +
