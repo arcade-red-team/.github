@@ -112,12 +112,17 @@ jobs:
             ANALYZE_SHA="${PR_HEAD_SHA:-$FORK_HEAD_SHA}"
             BASE_SHA="${PR_BASE_SHA:-}"
           elif [ -n "${UPSTREAM_REPO}" ]; then
-            # 1) Fetch upstream HEAD tip shallowly and check if non-workflow source tree is 100% identical
-            if git fetch --depth=1 "https://github.com/${UPSTREAM_REPO}.git" HEAD:refs/remotes/upstream/HEAD 2>/dev/null; then
-              U_TIP="$(git rev-parse refs/remotes/upstream/HEAD)"
-              DIFF_TIP="$(git diff --name-only "${U_TIP}" HEAD -- . ':!.github/workflows' | head -n 3 || true)"
-              if [ -z "${DIFF_TIP}" ]; then
-                ANALYZE_SHA="${U_TIP}"
+            # 1) Resolve upstream HEAD tip without truncating local shallow history (--depth=1 would graft parents!)
+            U_TIP="$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" HEAD 2>/dev/null | awk '{print $1}' || true)"
+            if [ -n "${U_TIP}" ]; then
+              if ! git cat-file -e "${U_TIP}^{commit}" 2>/dev/null; then
+                git fetch --depth=80 "https://github.com/${UPSTREAM_REPO}.git" HEAD:refs/remotes/upstream/HEAD 2>/dev/null || true
+              fi
+              if git cat-file -e "${U_TIP}^{commit}" 2>/dev/null; then
+                DIFF_TIP="$(git diff --name-only "${U_TIP}" HEAD -- . ':!.github/workflows' | head -n 3 || true)"
+                if [ -z "${DIFF_TIP}" ]; then
+                  ANALYZE_SHA="${U_TIP}"
+                fi
               fi
             fi
             # 2) If upstream moved ahead of our last sync, check parent commits (HEAD~1, HEAD^2) for workflow-only delta
