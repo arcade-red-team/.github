@@ -1,0 +1,76 @@
+name: Sync Org Forks & Trigger Atlas Observatory
+
+on:
+  schedule:
+    # Twice daily at off-peak minute (03:17 UTC & 15:17 UTC)
+    - cron: "17 3,15 * * *"
+  workflow_dispatch:
+    inputs:
+      only_repo:
+        description: "Optional comma-separated repo name(s) to sync (blank = all observatory forks)"
+        required: false
+        type: string
+        default: ""
+      min_delay_seconds:
+        description: "Minimum random jitter between synced repos (seconds)"
+        required: false
+        type: string
+        default: "120"
+      max_delay_seconds:
+        description: "Maximum random jitter between synced repos (seconds)"
+        required: false
+        type: string
+        default: "300"
+      dry_run:
+        description: "Inspect behind counts without merging or dispatching"
+        required: false
+        type: boolean
+        default: false
+      force_dispatch:
+        description: "Dispatch atlas-observatory.yml even when already up-to-date"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: sync-org-forks-observatory
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync-org-forks:
+    name: Sync Behind Forks (Staggered Random Jitter)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout arcade-red-team/.github
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify ORG_FORK_SYNC_TOKEN secret
+        env:
+          HAS_TOKEN: ${{ secrets.ORG_FORK_SYNC_TOKEN != '' }}
+        run: |
+          if [ "${HAS_TOKEN}" != "true" ]; then
+            echo "::error::Missing org/repo Actions secret ORG_FORK_SYNC_TOKEN."
+            echo "Create a fine-grained PAT (Resource owner: arcade-red-team; Repository access: All repositories; Permissions: Contents=Read&Write, Workflows=Read&Write, Actions=Read&Write) or a classic PAT (scopes: public_repo, workflow) and add it as Actions secret ORG_FORK_SYNC_TOKEN."
+            exit 1
+          fi
+
+      - name: Sync behind forks with random jitter
+        env:
+          ORG_FORK_SYNC_TOKEN: ${{ secrets.ORG_FORK_SYNC_TOKEN }}
+          SYNC_ORG: ${{ github.repository_owner }}
+          SYNC_ONLY_REPO: ${{ inputs.only_repo || '' }}
+          SYNC_MIN_DELAY: ${{ inputs.min_delay_seconds || '120' }}
+          SYNC_MAX_DELAY: ${{ inputs.max_delay_seconds || '300' }}
+          SYNC_DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          SYNC_FORCE_DISPATCH: ${{ inputs.force_dispatch || 'false' }}
+        run: |
+          node atlas-observatory/sync_org_forks.mjs

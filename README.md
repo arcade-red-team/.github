@@ -46,3 +46,15 @@ jobs:
 2. **Zero-Secret Reverse Publishing (`POST https://github-atlas.com/_federate/publish`)**:
    - Authenticated purely via GitHub Actions OIDC (`id-token: write`, `aud: https://github-atlas.com`) — zero static API keys or secrets.
    - Upstream-equivalent commits update the canonical `https://github-atlas.com/<upstream_owner>/<repo>?view=xray` X-Ray view; fork PRs publish isolated PR previews (`/_federate/pr/<fork_owner>/<repo>/<pr>`).
+
+## Org-Level Scheduled Fork Sync
+
+`.github/workflows/sync-forks-observatory.yml` runs twice daily (`03:17 UTC` and `15:17 UTC`) via `atlas-observatory/sync_org_forks.mjs` to keep all observatory forks in sync without placing cron triggers on individual forks:
+
+- Discovers all non-archived org forks containing `.github/workflows/atlas-observatory.yml`.
+- Skips forks that are already up-to-date with upstream (`ahead_by == 0`).
+- For forks behind upstream, shuffles execution order, calls GitHub's `merge-upstream` API, disables any newly introduced upstream workflows, ensures `atlas-observatory.yml` runs once (without duplicate `concurrency` cancellations), and waits a random **2–5 minute** jitter between synced repos.
+
+**Required secret (`ORG_FORK_SYNC_TOKEN`):** Add an organization or `.github` repository Actions secret containing either:
+- A **fine-grained PAT** owned by `arcade-red-team` (All repositories) with `Contents: Read and write`, `Workflows: Read and write`, and `Actions: Read and write`; or
+- A **classic PAT** with scopes `public_repo` and `workflow`.
