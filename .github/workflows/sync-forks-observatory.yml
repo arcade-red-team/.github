@@ -53,23 +53,34 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Detect configured sync credentials
+        id: creds
+        env:
+          APP_ID: ${{ secrets.ORG_FORK_SYNC_APP_ID }}
+          APP_KEY: ${{ secrets.ORG_FORK_SYNC_APP_PRIVATE_KEY }}
+          PAT_TOKEN: ${{ secrets.ORG_FORK_SYNC_TOKEN }}
+        run: |
+          if [ -n "${APP_ID}" ] && [ -n "${APP_KEY}" ]; then
+            echo "has_app=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "has_app=false" >> "${GITHUB_OUTPUT}"
+          fi
+          if [ -n "${PAT_TOKEN}" ] || { [ -n "${APP_ID}" ] && [ -n "${APP_KEY}" ]; }; then
+            echo "has_any=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "has_any=false" >> "${GITHUB_OUTPUT}"
+            echo "::error::Missing sync credentials. Configure either GitHub App secrets (ORG_FORK_SYNC_APP_ID + ORG_FORK_SYNC_APP_PRIVATE_KEY) or PAT secret ORG_FORK_SYNC_TOKEN."
+            exit 1
+          fi
+
       - name: Mint GitHub App token (if configured)
         id: app-token
-        if: ${{ secrets.ORG_FORK_SYNC_APP_ID != '' && secrets.ORG_FORK_SYNC_APP_PRIVATE_KEY != '' }}
+        if: steps.creds.outputs.has_app == 'true'
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ secrets.ORG_FORK_SYNC_APP_ID }}
           private-key: ${{ secrets.ORG_FORK_SYNC_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-
-      - name: Verify sync token
-        env:
-          HAS_TOKEN: ${{ steps.app-token.outputs.token != '' || secrets.ORG_FORK_SYNC_TOKEN != '' }}
-        run: |
-          if [ "${HAS_TOKEN}" != "true" ]; then
-            echo "::error::Missing sync credentials. Configure either GitHub App secrets (ORG_FORK_SYNC_APP_ID + ORG_FORK_SYNC_APP_PRIVATE_KEY) or PAT secret ORG_FORK_SYNC_TOKEN."
-            exit 1
-          fi
 
       - name: Sync behind forks with random jitter
         env:
