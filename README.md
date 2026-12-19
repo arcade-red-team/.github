@@ -53,8 +53,8 @@ jobs:
 
 - Discovers all non-archived org forks containing `.github/workflows/atlas-observatory.yml`.
 - Skips forks that are already up-to-date with upstream (`ahead_by == 0`).
-- For forks behind upstream, shuffles execution order, calls GitHub's `merge-upstream` API, disables any newly introduced upstream workflows, ensures `atlas-observatory.yml` runs once (without duplicate `concurrency` cancellations), and waits a random **2–5 minute** jitter between synced repos.
+- For forks behind upstream, shuffles execution order, calls GitHub's `merge-upstream` API, disables any newly introduced upstream workflows, ensures `atlas-observatory.yml` runs once (without duplicate `concurrency` cancellations), and waits a random **3–5 minute** jitter between synced repos.
 
-**Required secret (`ORG_FORK_SYNC_TOKEN`):** Add an organization or `.github` repository Actions secret containing either:
+**Credentials:** Add either GitHub App secrets (`ORG_FORK_SYNC_APP_ID` + `ORG_FORK_SYNC_APP_PRIVATE_KEY`) or a PAT secret (`ORG_FORK_SYNC_TOKEN`) at the org or `.github` repo level:
 - A **fine-grained PAT** owned by `arcade-red-team` (All repositories) with `Contents: Read and write`, `Workflows: Read and write`, and `Actions: Read and write`; or
 - A **classic PAT** with scopes `public_repo` and `workflow`.

@@ -26,7 +26,7 @@ function parseArgs(argv) {
     org: process.env.SYNC_ORG || 'arcade-red-team',
     onlyRepo: process.env.SYNC_ONLY_REPO || '',
     workflowFile: '.github/workflows/atlas-observatory.yml',
-    minDelay: Number.parseInt(process.env.SYNC_MIN_DELAY || '120', 10),
+    minDelay: Number.parseInt(process.env.SYNC_MIN_DELAY || '180', 10),
     maxDelay: Number.parseInt(process.env.SYNC_MAX_DELAY || '300', 10),
     dryRun: String(process.env.SYNC_DRY_RUN || 'false').toLowerCase() === 'true',
     forceDispatch: String(process.env.SYNC_FORCE_DISPATCH || 'false').toLowerCase() === 'true',
